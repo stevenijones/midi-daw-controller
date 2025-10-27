@@ -1,0 +1,335 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>MIDI DAW Controller</title>
+    <style>
+      body { font-family: sans-serif; padding: 20px }
+      label { display:block; margin-top:10px }
+      button { margin-top:10px; min-width: 120px; padding: 5px 10px }
+      select { padding: 5px; min-width: 200px }
+      .port-active { color: green; font-weight: bold }
+      #ports option[selected] { background-color: #e0ffe0 }
+    </style>
+  </head>
+  <body>
+    <h1>MIDI DAW Controller</h1>
+
+    <div class="ports-section">
+      <div>
+        <label>MIDI Output Port:
+          <select id="ports"></select>
+        </label>
+        <button id="openPort">Connect Port</button>
+        <button id="refreshPorts" title="Only use if you plug in a new MIDI device">Rescan Ports</button>
+      </div>
+      <div id="portStatus" class="port-status"></div>
+    </div>
+
+    <div class="controls-section">
+      <div class="play-controls">
+        <label>Progression:
+          <select id="progressions"></select>
+        </label>
+        <label>Tempo (BPM):
+          <input id="tempo" type="number" value="120" min="40" max="240" />
+        </label>
+        <label>Loops:
+          <input id="loops" type="number" value="1" min="1" max="100" />
+        </label>
+      </div>
+      <div class="transport-controls">
+        <button id="play" disabled>Play</button>
+        <button id="stop" disabled>Stop</button>
+      </div>
+    </div>
+
+    <style>
+      .ports-section {
+        margin-bottom: 20px;
+        padding: 10px;
+        background: #f5f5f5;
+        border-radius: 4px;
+      }
+      .port-status {
+        margin-top: 5px;
+        font-size: 0.9em;
+      }
+      .port-status.connected {
+        color: green;
+      }
+      .port-status.error {
+        color: red;
+      }
+      #refreshPorts {
+        font-size: 0.8em;
+        opacity: 0.7;
+      }
+      .controls-section {
+        padding: 10px;
+      }
+      .play-controls {
+        margin-bottom: 10px;
+      }
+      .transport-controls {
+        display: flex;
+        gap: 10px;
+      }
+      #play:not(:disabled) {
+        background: #4CAF50;
+        color: white;
+      }
+      #stop:not(:disabled) {
+        background: #f44336;
+        color: white;
+      }
+    </style>
+
+    <pre id="log" style="background:#111;color:#0f0;padding:10px;height:200px;overflow:auto"></pre>
+
+    <script>
+      const apiBase = 'http://127.0.0.1:5000'
+      const logEl = document.getElementById('log')
+      const statusEl = document.createElement('div')
+      statusEl.style.padding = '10px'
+      statusEl.style.marginBottom = '10px'
+      document.body.insertBefore(statusEl, document.querySelector('pre'))
+      
+      function log(...args){ 
+        const msg = args.join(' ')
+        logEl.textContent += msg + '\n'
+        logEl.scrollTop = logEl.scrollHeight
+        console.log(msg)  // also log to console for debugging
+      }
+
+      function showPortStatus(message, type = '') {
+        const statusEl = document.getElementById('portStatus')
+        statusEl.textContent = message
+        statusEl.className = 'port-status ' + type
+      }
+
+      function updateTransportControls(enabled) {
+        document.getElementById('play').disabled = !enabled
+        document.getElementById('stop').disabled = !enabled
+      }
+
+      // Update port status and controls
+      async function updatePortStatus() {
+        try {
+          const data = await apiCall('/port_status')
+          if (data.connected) {
+            showPortStatus(`Connected to ${data.port}`, 'connected')
+            updateTransportControls(true)
+          } else {
+            showPortStatus('No port connected')
+            updateTransportControls(false)
+          }
+        } catch (e) {
+          showPortStatus('Could not check port status', 'error')
+          updateTransportControls(false)
+        }
+      }
+
+      // Check backend health and update UI
+      async function checkBackend() {
+        try {
+          const r = await fetch(apiBase + '/health')
+          if (!r.ok) throw new Error(`HTTP ${r.status}`)
+          const j = await r.json()
+          statusEl.textContent = '✅ Connected to backend: ' + j.python_path
+          statusEl.style.color = 'green'
+          return true
+        } catch (e) {
+          statusEl.textContent = '❌ Backend not responding. Is Python running?'
+          statusEl.style.color = 'red'
+          log('Backend error:', e)
+          return false
+        }
+      }
+
+      // Utility function for API calls
+      async function apiCall(endpoint, method = 'GET', body = null) {
+        const options = {
+          method,
+          headers: {'Content-Type': 'application/json'},
+        }
+        if (body) {
+          options.body = JSON.stringify(body)
+        }
+        
+        const response = await fetch(apiBase + endpoint, options)
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`)
+        }
+        return await response.json()
+      }
+
+      async function refreshPorts(){
+        const portSelect = document.getElementById('ports')
+        const currentPort = portSelect.value
+        try {
+          const data = await apiCall('/ports')
+          portSelect.innerHTML = ''
+          if (Array.isArray(data.ports)) {
+            data.ports.forEach(p => {
+              const opt = document.createElement('option')
+              opt.value = p
+              opt.textContent = p
+              if (p === currentPort) {
+                opt.selected = true
+              }
+              portSelect.appendChild(opt)
+            })
+            log('Available ports:', data.ports)
+            await updatePortStatus()
+          } else {
+            showPortStatus('No MIDI ports found', 'error')
+            log('Warning: Invalid ports data received:', data)
+          }
+        } catch(e) {
+          showPortStatus('Could not fetch MIDI ports', 'error')
+          log('Error refreshing ports:', e.message)
+          console.error('Ports error:', e)
+        }
+      }
+
+      async function refreshProgressions(){
+        try {
+          const data = await apiCall('/progressions')
+          const sel = document.getElementById('progressions')
+          sel.innerHTML = ''
+          if (Array.isArray(data.progressions)) {
+            data.progressions.forEach(p => {
+              const opt = document.createElement('option')
+              opt.value = p
+              opt.textContent = p
+              sel.appendChild(opt)
+            })
+            log('Available progressions:', data.progressions)
+          } else {
+            log('Warning: Invalid progressions data received:', data)
+          }
+        } catch(e) {
+          log('Error fetching progressions:', e.message)
+          console.error('Progressions error:', e)
+        }
+      }
+
+      document.getElementById('refreshPorts').addEventListener('click', refreshPorts)
+      
+      document.getElementById('openPort').addEventListener('click', async () => {
+        const btn = document.getElementById('openPort')
+        const portSelect = document.getElementById('ports')
+        const port = portSelect.value
+        
+        if (!port) {
+          showPortStatus('Please select a port', 'error')
+          return
+        }
+
+        try {
+          btn.disabled = true
+          showPortStatus('Connecting...')
+          log('Attempting to open port:', port)
+          
+          const data = await apiCall('/open_port', 'POST', {port})
+          if (data.port) {
+            showPortStatus(`Connected to ${data.port}`, 'connected')
+            updateTransportControls(true)
+            log('Port opened successfully:', data.port)
+          } else {
+            throw new Error('No port in response')
+          }
+        } catch(e) {
+          showPortStatus('Failed to connect', 'error')
+          log('Error opening port:', e.message)
+          console.error('Open port error:', e)
+          updateTransportControls(false)
+        } finally {
+          btn.disabled = false
+        }
+      })
+
+      document.getElementById('play').addEventListener('click', async () => {
+        const playBtn = document.getElementById('play')
+        const stopBtn = document.getElementById('stop')
+        
+        try {
+          // Check port status first
+          const portStatus = await apiCall('/port_status')
+          if (!portStatus.connected) {
+            throw new Error('No MIDI port connected. Please connect a port first.')
+          }
+          
+          playBtn.disabled = true
+          stopBtn.disabled = false
+          
+          const progression = document.getElementById('progressions').value
+          const tempo = parseInt(document.getElementById('tempo').value, 10) || 120
+          const loops = parseInt(document.getElementById('loops').value, 10) || 1
+
+          if (!progression) {
+            throw new Error('Please select a progression')
+          }
+          
+          showPortStatus('Playing progression...', 'connected')
+          log('Starting playback:', progression, `(tempo: ${tempo}, loops: ${loops})`)
+          
+          const data = await apiCall('/play', 'POST', {
+            progression: progression,
+            tempo: tempo,
+            loops: loops
+          })
+          
+          if (data.status === 'playing') {
+            log('Playing:', data.name || progression)
+          } else {
+            throw new Error(data.error || 'Unexpected response from server')
+          }
+        } catch(e) {
+          showPortStatus(e.message, 'error')
+          log('Error starting playback:', e.message)
+          console.error('Play error:', e)
+          playBtn.disabled = false
+          stopBtn.disabled = true
+        }
+      })
+
+      document.getElementById('stop').addEventListener('click', async () => {
+        const playBtn = document.getElementById('play')
+        const stopBtn = document.getElementById('stop')
+        
+        try {
+          stopBtn.disabled = true
+          const data = await apiCall('/stop', 'POST')
+          
+          if (data.status === 'stopped') {
+            showPortStatus(`Connected to ${document.getElementById('ports').value}`, 'connected')
+            log('Playback stopped')
+            playBtn.disabled = false
+          } else {
+            throw new Error('Failed to stop playback')
+          }
+        } catch(e) {
+          showPortStatus('Error stopping playback', 'error')
+          log('Stop error:', e.message)
+          console.error('Stop error:', e)
+        } finally {
+          stopBtn.disabled = false
+        }
+      })
+
+      // One-time initialization
+      async function init() {
+        if (await checkBackend()) {
+          await refreshProgressions()
+          await refreshPorts()
+        }
+      }
+
+      // init once
+      init();
+
+    </script>
+  </body>
+</html>
